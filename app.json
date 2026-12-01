@@ -54,6 +54,12 @@
       "expo-sqlite",
       "./withThreatLensConfig.js",
       "expo-background-task"
-    ]
+    ],
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "36e06b36-1c16-4939-9893-b02b7d1ddf9d"
+      }
+    }
   }
 }
