@@ -46,7 +46,8 @@ The app reads the watermark from the image, then checks it locally and against t
 | Result | What it means | Real-life trigger |
 |---|---|---|
 | `AUTHENTIC` | Every check passed | Image is as it was signed, by a real trusted install |
-| `INTEGRITY_VERIFIED` | Pixels are intact, source not confirmed | No internet, or the registry has no record of the image |
+| `OFFLINE` | Pixels are intact; who protected it isn't checked yet | No internet, or the registry server is down. Verify again when online |
+| `INTEGRITY_VERIFIED` | Pixels are intact, source not confirmed | The registry has no record of the image |
 | `TAMPERED` | Visual content changed after signing | Cropped, filtered, face-swapped or text added |
 | `CLONE_APP` | Master certificate invalid | Signed by a fake or modified copy of the app |
 | `INVALID_SIGNATURE` | Signature on the payload is broken | The registry record was altered or forged |

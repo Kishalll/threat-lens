@@ -81,8 +81,12 @@ interface DeviceIdentity {
   cloudVerifyURL: string | null;
 }
 
+type Unreachable = "network" | "server";
+
 interface CloudVerifyOutcome {
   cloudCheck: VerificationChecks["cloudCheck"];
+  // Set when cloudCheck is "offline": no internet, or the server answered with an error.
+  unreachable?: Unreachable;
   revoked: boolean;
   details: string[];
 }
@@ -647,12 +651,12 @@ async function storeImagePayloadInCloud(payload: SignedImagePayload): Promise<bo
 }
 
 async function lookupImagePayloadFromCloud(watermarkId: string, signal?: AbortSignal): Promise<{
-  status: "found" | "not_found" | "offline";
+  status: "found" | "not_found" | "offline" | "server_error";
   payload?: SignedImagePayload;
   error?: string;
 }> {
   const imageUrl = await getImageEndpointUrl();
-  if (!imageUrl) return { status: "offline", error: "Image endpoint not configured" };
+  if (!imageUrl) return { status: "server_error", error: "Image endpoint not configured" };
 
   const apiKey = await getTrustRegistryApiKey();
   const headers: Record<string, string> = {
@@ -673,7 +677,7 @@ async function lookupImagePayloadFromCloud(watermarkId: string, signal?: AbortSi
       return { status: "not_found" };
     }
     if (!res.ok) {
-      return { status: "offline", error: `HTTP ${res.status}` };
+      return { status: "server_error", error: `HTTP ${res.status}` };
     }
 
     const data = (await res.json().catch(() => ({}))) as {
@@ -706,15 +710,14 @@ async function verifyMasterCertificate(payload: SignedImagePayload): Promise<boo
   return isMasterCertValidForIdentity(payload.masterCert, payload.installID, payload.publicKey);
 }
 
-async function cloudVerify(payload: SignedImagePayload, shouldCheckCloud: boolean): Promise<CloudVerifyOutcome> {
-  if (!shouldCheckCloud) {
-    return {
-      cloudCheck: "skipped",
-      revoked: false,
-      details: ["Cloud check skipped by user setting."],
-    };
-  }
+// Says what still needs the registry, depending on why it couldn't be reached.
+function needsOnline(reason: Unreachable, what: string): string {
+  return reason === "network"
+    ? `You're offline, so ${what} can only be checked once you're back online.`
+    : `We couldn't reach the server, so ${what} can't be checked right now.`;
+}
 
+async function cloudVerify(payload: SignedImagePayload, signal?: AbortSignal): Promise<CloudVerifyOutcome> {
   const verifyUrlRaw = payload.cloudVerifyURL?.trim();
   if (!verifyUrlRaw) {
     return {
@@ -746,6 +749,7 @@ async function cloudVerify(payload: SignedImagePayload, shouldCheckCloud: boolea
     const response = await fetch(verifyUrl, {
       method: "POST",
       headers,
+      signal,
       body: JSON.stringify({
         installID: payload.installID,
         publicKey: payload.publicKey,
@@ -765,10 +769,12 @@ async function cloudVerify(payload: SignedImagePayload, shouldCheckCloud: boolea
       error: body.error ?? null,
     });
 
+    // A server error says nothing about the device, so treat it like being offline.
     if (!response.ok) {
       const serverError = typeof body.error === "string" ? body.error : `HTTP ${response.status}`;
       return {
-        cloudCheck: "failed",
+        cloudCheck: "offline",
+        unreachable: "server",
         revoked: false,
         details: [`Cloud verify request failed: ${serverError}`],
       };
@@ -810,6 +816,7 @@ async function cloudVerify(payload: SignedImagePayload, shouldCheckCloud: boolea
     __debug("cloud:verify:offline", { error: String(e) });
     return {
       cloudCheck: "offline",
+      unreachable: "network",
       revoked: false,
       details: [`Cloud verification unavailable: ${e instanceof Error ? e.message : "network error"}`],
     };
@@ -1017,18 +1024,21 @@ export async function verifySignedImage(
   // An aborted lookup reports "offline"; make sure a cancel stays a cancel.
   await throwIfCancelled(options);
 
-  if (cloudLookup.status === "offline") {
+  // Registry unreachable: only the checks done on the phone count.
+  if (cloudLookup.status === "offline" || cloudLookup.status === "server_error") {
+    const reason: Unreachable = cloudLookup.status === "offline" ? "network" : "server";
     return {
-      status: "INTEGRITY_VERIFIED",
-      summary: "Not edited, but we can't confirm who protected it while you're offline.",
+      status: "OFFLINE",
+      summary: `Not edited since it was protected. ${needsOnline(reason, "who protected it")}`,
       checks: { ...checks, cloudCheck: "offline" },
       watermarkId,
       shaMatch: hashCheck,
       pHashDistance,
       details: [
         "DCT watermark verified.",
-        "Pixel hash matched.",
-        "Cloud source registry unreachable.",
+        "Perceptual hash check passed.",
+        "Not checked offline: signature, master certificate, device status.",
+        `Image registry unreachable: ${cloudLookup.error ?? "network error"}.`,
       ],
     };
   }
@@ -1082,8 +1092,34 @@ export async function verifySignedImage(
     };
   }
 
-  const cloud = await cloudVerify(payload, true);
+  const cloud = await cloudVerify(payload, options?.signal);
+  // An aborted request reports "offline"; make sure a cancel stays a cancel.
+  await throwIfCancelled(options);
   checks.cloudCheck = cloud.cloudCheck;
+
+  // Never AUTHENTIC without the block check.
+  if (cloud.cloudCheck === "offline") {
+    return {
+      status: "OFFLINE",
+      summary: `Not edited, and signed by a ThreatLens device. ${needsOnline(
+        cloud.unreachable ?? "network",
+        "whether that device is blocked"
+      )}`,
+      checks,
+      payload,
+      watermarkId,
+      shaMatch: hashCheck,
+      pHashDistance,
+      details: [
+        "DCT watermark verified.",
+        "Perceptual hash check passed.",
+        "ECDSA signature check passed.",
+        "Master certificate check passed.",
+        "Not checked: device status (active or revoked).",
+        ...cloud.details,
+      ],
+    };
+  }
 
   if (cloud.revoked) {
     return {

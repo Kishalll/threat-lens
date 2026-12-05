@@ -59,7 +59,7 @@ export function statusMeta(
       icon: "help-circle",
     },
     INTEGRITY_VERIFIED: {
-      label: "Intact (Offline)",
+      label: "Intact, source unknown",
       color: colors.warning,
       icon: "check",
     },
@@ -294,7 +294,7 @@ export function useShieldController(showToast: (msg: string, variant?: ToastVari
       }
       setVerifyResult(result);
 
-      if (result.status === "AUTHENTIC" || result.status === "INTEGRITY_VERIFIED") {
+      if (result.status === "AUTHENTIC" || result.status === "INTEGRITY_VERIFIED" || result.status === "OFFLINE") {
         log("img_verified", result.summary);
       } else {
         log("img_verify_fail", result.summary);

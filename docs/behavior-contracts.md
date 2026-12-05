@@ -185,9 +185,12 @@ The Shield area remains exactly:
 - App extracts the DCT watermark from image frequencies.
 - If the file can't be read, status is `CORRUPT`. If it is not a JPEG or no valid watermark or sync prefix is found, status is `NO_PROTECTION`.
 - Local check compares the extracted perceptual hash with the current image pixels (distance threshold 8) to detect visual tampering.
-- The cloud check always runs; there is no setting to skip it. If pixels are intact but the registry is offline or has no record, status is `INTEGRITY_VERIFIED`.
+- The cloud check always runs; there is no setting to skip it.
 - Cloud lookup retrieves the device identity and signed payload to verify the master certificate, the ECDSA signature and revocation status.
-- Verify can be cancelled while it runs, like Protect: the run stops at its next checkpoint, the cloud request is aborted, and no result or error is shown.
+- If pixels are intact but the registry can't be reached (no internet, or the server answers with an error), status is `OFFLINE`. This applies to the record lookup and to the device block check. The summary says what was checked on the phone and that the rest needs the internet ("You're offline" for no internet, "We couldn't reach the server" for a server error). Checks that never ran show as not checked, not failed.
+- If the registry answers but has no record for the watermark, status is `INTEGRITY_VERIFIED`.
+- `AUTHENTIC` only when every check ran and passed, including the device block check.
+- Verify can be cancelled while it runs, like Protect: the run stops at its next checkpoint, both cloud requests are aborted, and no result or error is shown.
 
 ### While Protect Or Verify Runs
 
@@ -202,7 +205,7 @@ The Shield area remains exactly:
   - `INVALID_SIGNATURE`
   - `CLONE_APP`
   - `REVOKED`
-  - `OFFLINE` (kept as a status type; Verify currently reports an unreachable registry as `INTEGRITY_VERIFIED`)
+  - `OFFLINE` (registry unreachable; only the checks on the phone ran)
   - `NO_PROTECTION`
   - `CORRUPT`
 

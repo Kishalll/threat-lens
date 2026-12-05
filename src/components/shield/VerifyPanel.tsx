@@ -144,11 +144,20 @@ export default function VerifyPanel({
           <Text style={styles.resultLine}>
             Hash check: <Text style={{ color: verifyResult.checks.hashCheck ? colors.accent : colors.danger }}>{verifyResult.checks.hashCheck ? "PASS" : "FAIL"}</Text>
           </Text>
+          {/* Without a registry record these two checks never ran, so don't show them as failed. */}
           <Text style={styles.resultLine}>
-            Signature check: <Text style={{ color: verifyResult.checks.signatureCheck ? colors.accent : colors.danger }}>{verifyResult.checks.signatureCheck ? "PASS" : "FAIL"}</Text>
+            Signature check: {verifyResult.payload ? (
+              <Text style={{ color: verifyResult.checks.signatureCheck ? colors.accent : colors.danger }}>{verifyResult.checks.signatureCheck ? "PASS" : "FAIL"}</Text>
+            ) : (
+              <Text style={{ color: colors.textTertiary }}>NOT CHECKED</Text>
+            )}
           </Text>
           <Text style={styles.resultLine}>
-            Master cert check: <Text style={{ color: verifyResult.checks.masterCertCheck ? colors.accent : colors.danger }}>{verifyResult.checks.masterCertCheck ? "PASS" : "FAIL"}</Text>
+            Master cert check: {verifyResult.payload ? (
+              <Text style={{ color: verifyResult.checks.masterCertCheck ? colors.accent : colors.danger }}>{verifyResult.checks.masterCertCheck ? "PASS" : "FAIL"}</Text>
+            ) : (
+              <Text style={{ color: colors.textTertiary }}>NOT CHECKED</Text>
+            )}
           </Text>
           <Text style={styles.resultLine}>
             Cloud check: <Text style={{ color: verifyResult.checks.cloudCheck === "passed" ? colors.accent : verifyResult.checks.cloudCheck === "failed" ? colors.danger : verifyResult.checks.cloudCheck === "offline" ? colors.warning : colors.textTertiary }}>{verifyResult.checks.cloudCheck.toUpperCase()}</Text>
