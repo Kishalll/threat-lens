@@ -478,6 +478,7 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import androidx.work.WorkManager
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
@@ -660,6 +661,75 @@ class NotificationModule(
     } catch (error: Exception) {
       promise.reject("PENDING_SCANS_READ_FAILED", error)
     }
+  }
+
+  // Image upload queue (src/services/imageUploadQueue.ts). The payload waits in a private
+  // file and ImageUploadWorker sends it once the phone is online.
+  @ReactMethod
+  fun queueImageUpload(url: String, authorization: String, body: String, watermarkId: String, promise: Promise) {
+    try {
+      File(reactContext.filesDir, ImageUploadWorker.PENDING_FILE).writeText(
+        JSONObject()
+          .put("url", url)
+          .put("authorization", authorization)
+          .put("body", body)
+          .put("watermarkId", watermarkId)
+          .put("queuedAt", System.currentTimeMillis())
+          .toString()
+      )
+      File(reactContext.filesDir, ImageUploadWorker.RESULT_FILE).delete()
+      ImageUploadWorker.enqueue(reactContext, true)
+      promise.resolve(true)
+    } catch (error: Exception) {
+      promise.reject("UPLOAD_QUEUE_FAILED", error)
+    }
+  }
+
+  @ReactMethod
+  fun getImageUploadState(promise: Promise) {
+    val state = JSONObject()
+    val pending = File(reactContext.filesDir, ImageUploadWorker.PENDING_FILE)
+    if (pending.exists()) {
+      val watermarkId = try { JSONObject(pending.readText()).optString("watermarkId") } catch (_: Exception) { "" }
+      state.put("pending", JSONObject().put("watermarkId", watermarkId))
+    }
+    val result = File(reactContext.filesDir, ImageUploadWorker.RESULT_FILE)
+    if (result.exists()) {
+      val parsed = try {
+        JSONObject(result.readText())
+      } catch (_: Exception) {
+        JSONObject().put("state", "failed").put("watermarkId", "").put("reason", "lost").put("at", 0)
+      }
+      state.put("result", parsed)
+    }
+    promise.resolve(state.toString())
+  }
+
+  // resetDelay true: "Try now". false: just make sure a waiting payload has a job.
+  @ReactMethod
+  fun retryImageUpload(resetDelay: Boolean) {
+    if (File(reactContext.filesDir, ImageUploadWorker.PENDING_FILE).exists()) {
+      ImageUploadWorker.enqueue(reactContext, resetDelay)
+    }
+  }
+
+  // Cancels the job and drops the payload. recordStopped leaves a "stopped" result for the Shield card.
+  @ReactMethod
+  fun stopImageUpload(recordStopped: Boolean, promise: Promise) {
+    WorkManager.getInstance(reactContext).cancelUniqueWork(ImageUploadWorker.WORK_NAME)
+    val pending = File(reactContext.filesDir, ImageUploadWorker.PENDING_FILE)
+    val watermarkId = try { JSONObject(pending.readText()).optString("watermarkId") } catch (_: Exception) { "" }
+    val hadPending = pending.exists()
+    pending.delete()
+    if (recordStopped && hadPending) {
+      ImageUploadWorker.writeResult(reactContext, "stopped", watermarkId, "stopped")
+    }
+    promise.resolve(true)
+  }
+
+  @ReactMethod
+  fun clearImageUploadResult() {
+    File(reactContext.filesDir, ImageUploadWorker.RESULT_FILE).delete()
   }
 
   @ReactMethod
@@ -1228,6 +1298,170 @@ Respond ONLY with valid JSON: {"classification":"SAFE|PROMO|SCAM|PHISHING","conf
 `;
 }
 
+// Sends a protected photo's waiting payload to the image registry (src/services/imageUploadQueue.ts).
+// Runs when the phone is online, even with the app closed. Same retry rules as the JS side:
+// no internet, 5xx, 429 and 401 retry; 400, 403 and 409 stop.
+function imageUploadWorkerSource(packageName) {
+  return `package ${packageName}
+
+import android.app.ActivityManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.Worker
+import androidx.work.WorkerParameters
+import java.io.File
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.TimeUnit
+import org.json.JSONObject
+
+class ImageUploadWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
+
+  companion object {
+    const val WORK_NAME = "threatlens-image-upload"
+    const val PENDING_FILE = "pending_upload.json"
+    const val RESULT_FILE = "upload_result.json"
+    private const val CHANNEL_ID = "threat-alerts"
+    private const val PREFS_NAME = "threatlens_prefs"
+
+    fun enqueue(context: Context, resetDelay: Boolean) {
+      val request = OneTimeWorkRequestBuilder<ImageUploadWorker>()
+        .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+        .build()
+      val policy = if (resetDelay) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
+      WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, policy, request)
+    }
+
+    fun writeResult(context: Context, state: String, watermarkId: String, reason: String) {
+      File(context.filesDir, RESULT_FILE).writeText(
+        JSONObject()
+          .put("state", state)
+          .put("watermarkId", watermarkId)
+          .put("reason", reason)
+          .put("at", System.currentTimeMillis())
+          .toString()
+      )
+    }
+  }
+
+  override fun doWork(): Result {
+    val file = File(applicationContext.filesDir, PENDING_FILE)
+    // Nothing waiting: it was stopped, or a newer job already sent it.
+    if (!file.exists()) return Result.success()
+
+    val pending = try { JSONObject(file.readText()) } catch (_: Exception) { null }
+    val url = pending?.optString("url").orEmpty()
+    val body = pending?.optString("body").orEmpty()
+    val watermarkId = pending?.optString("watermarkId").orEmpty()
+    if (pending == null || url.isBlank() || body.isBlank()) {
+      file.delete()
+      return fail(watermarkId, "lost")
+    }
+
+    val code = try {
+      val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        doOutput = true
+        connectTimeout = 15_000
+        readTimeout = 20_000
+        setRequestProperty("Content-Type", "application/json")
+        val authorization = pending.optString("authorization")
+        if (authorization.isNotBlank()) setRequestProperty("Authorization", authorization)
+      }
+      OutputStreamWriter(connection.outputStream).use { it.write(body) }
+      connection.responseCode.also { connection.disconnect() }
+    } catch (_: Exception) {
+      // No internet or a timeout: try again later.
+      return Result.retry()
+    }
+
+    return when (code) {
+      in 200..299 -> {
+        file.delete()
+        writeResult(applicationContext, "uploaded", watermarkId, "")
+        Result.success()
+      }
+      400, 403, 409 -> {
+        file.delete()
+        fail(watermarkId, code.toString())
+      }
+      // Server errors, rate limits, a wrong registry key: may pass later.
+      else -> Result.retry()
+    }
+  }
+
+  private fun fail(watermarkId: String, reason: String): Result {
+    writeResult(applicationContext, "failed", watermarkId, reason)
+    // In the app the Shield card says so; otherwise tell the user here.
+    if (!isAppInForeground()) {
+      postNotification(
+        "We couldn't upload your protected photo",
+        "Open ThreatLens to see why."
+      )
+    }
+    return Result.success()
+  }
+
+  private fun isAppInForeground(): Boolean {
+    val prefs = applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    if (!prefs.getBoolean("app_active", false)) return false
+    val am = applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+    val process = am.runningAppProcesses?.firstOrNull { it.processName == applicationContext.packageName }
+    return process?.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+  }
+
+  private fun postNotification(title: String, body: String) {
+    val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager.getNotificationChannel(CHANNEL_ID) == null) {
+      manager.createNotificationChannel(
+        NotificationChannel(CHANNEL_ID, "Scam alerts", NotificationManager.IMPORTANCE_HIGH)
+      )
+    }
+    val deepLink = "threatlens://shield"
+    val tapIntent = Intent(Intent.ACTION_VIEW, Uri.parse(deepLink)).apply {
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+      setPackage(applicationContext.packageName)
+    }
+    val pendingIntent = PendingIntent.getActivity(
+      applicationContext, deepLink.hashCode(), tapIntent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+    try {
+      NotificationManagerCompat.from(applicationContext).notify(
+        System.currentTimeMillis().toInt(),
+        NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+          .setSmallIcon(R.drawable.ic_stat_threatlens)
+          .setColor(0xFF83D0AE.toInt())
+          .setContentTitle(title)
+          .setContentText(body)
+          .setPriority(NotificationCompat.PRIORITY_HIGH)
+          .setAutoCancel(true)
+          .setContentIntent(pendingIntent)
+          .build()
+      )
+    } catch (_: SecurityException) {
+      // Notification permission was turned off; the Shield card still shows the failure.
+    }
+  }
+}
+`;
+}
+
 function withThreatLensNativeFiles(config) {
   return withDangerousMod(config, ['android', async config => {
     const projectRoot = config.modRequest.projectRoot;
@@ -1268,6 +1502,10 @@ function withThreatLensNativeFiles(config) {
     writeFileIfChanged(
       path.join(javaDir, 'NotificationWorker.kt'),
       notificationWorkerSource(packageName)
+    );
+    writeFileIfChanged(
+      path.join(javaDir, 'ImageUploadWorker.kt'),
+      imageUploadWorkerSource(packageName)
     );
 
     return config;

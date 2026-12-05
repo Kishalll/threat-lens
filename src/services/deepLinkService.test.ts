@@ -43,5 +43,6 @@ describe("deepLinkService", () => {
       type: "shared-text",
       text: "hello",
     });
+    expect(parseThreatLensUrl("threatlens://shield")).toEqual({ type: "shield" });
   });
 });

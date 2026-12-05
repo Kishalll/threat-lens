@@ -26,6 +26,9 @@ import { requestNotificationPermissions, setupNotificationChannel } from "../src
 import { useBreachStore } from "../src/stores/breachStore";
 import { useScannerStore } from "../src/stores/scannerStore";
 import { useSettingsStore } from "../src/stores/settingsStore";
+import { useDashboardStore } from "../src/stores/dashboardStore";
+import { useUploadQueueStore } from "../src/stores/uploadQueueStore";
+import { retryUpload } from "../src/services/imageUploadQueue";
 import { isTouchBlocked } from "../src/stores/busyStore";
 import { THEME } from "../src/constants/theme";
 import type { ScanResult } from "../src/types";
@@ -75,6 +78,13 @@ export default function RootLayout() {
         const scannerStore = useScannerStore.getState();
         await scannerStore.hydrateFromStorage();
 
+        await useDashboardStore.getState().loadProtectedImagesCount();
+        // Pick up an upload that finished while the app was closed, and make sure a waiting one is queued.
+        await useUploadQueueStore.getState().refresh();
+        if (useUploadQueueStore.getState().pending) {
+          retryUpload(false);
+        }
+
         // Load any scan results persisted by the Kotlin worker while the app was killed
         try {
           if (Platform.OS === "android" && NativeModules.NotificationModule?.consumePendingScans) {
@@ -111,6 +121,9 @@ export default function RootLayout() {
 
     const subscription = AppState.addEventListener("change", (nextState) => {
       syncNativeAppActiveState(nextState === "active");
+      if (nextState === "active") {
+        void useUploadQueueStore.getState().refresh();
+      }
     });
 
     return () => {
@@ -186,6 +199,11 @@ export default function RootLayout() {
 
       if (route.type === "breach-list") {
         router.push("/(tabs)/breach");
+        return;
+      }
+
+      if (route.type === "shield") {
+        router.push("/(tabs)/shield");
         return;
       }
 

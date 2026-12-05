@@ -22,6 +22,13 @@ import type {
   VerificationResult,
 } from "../types/imageTrust";
 import {
+  canQueueUploads,
+  getUploadQueueState,
+  queueUpload,
+  uploadFailureText,
+  uploadOutcome,
+} from "./imageUploadQueue";
+import {
   getImageEndpointUrl,
   getMasterPublicKeyPem,
   getRegisterEndpointUrl,
@@ -632,30 +639,33 @@ async function embedDctAndSaveImage(base64Jpeg: string, watermarkId: string): Pr
   return outputUri;
 }
 
-async function storeImagePayloadInCloud(payload: SignedImagePayload): Promise<boolean> {
+// Sends the signed payload once. status is null when it never reached the server.
+// The request parts come back too, so the upload queue can send the exact same thing later.
+async function sendPayloadToCloud(payload: SignedImagePayload): Promise<{
+  status: number | null;
+  url: string;
+  authorization: string;
+  body: string;
+}> {
   const imageUrl = await getImageEndpointUrl();
-  if (!imageUrl) return false;
+  if (!imageUrl) {
+    throw new Error("The image registry isn't set up in this build.");
+  }
 
   const apiKey = await getTrustRegistryApiKey();
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-  };
-  if (apiKey) {
-    headers.Authorization = `Bearer ${apiKey}`;
+  const authorization = apiKey ? `Bearer ${apiKey}` : "";
+  const url = `${imageUrl}/store`;
+  const body = JSON.stringify({ watermarkId: payload.watermarkId, payload });
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (authorization) {
+    headers.Authorization = authorization;
   }
 
   try {
-    const res = await fetch(`${imageUrl}/store`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        watermarkId: payload.watermarkId,
-        payload,
-      }),
-    });
-    return res.ok;
+    const res = await fetch(url, { method: "POST", headers, body });
+    return { status: res.status, url, authorization, body };
   } catch {
-    return false;
+    return { status: null, url, authorization, body };
   }
 }
 
@@ -864,6 +874,10 @@ export async function protectImageWithSignature(
   imageUri: string,
   cancelOptions?: ProtectCancelOptions
 ): Promise<ProtectResult> {
+  // One waiting upload at a time; the Shield screen also locks Protect.
+  if ((await getUploadQueueState()).pending) {
+    throw new Error("Your last protected photo is still waiting to upload. You can protect another once it's done.");
+  }
   await throwIfCancelled(cancelOptions);
   const identity = await ensureDeviceRegistration(
     await getOrCreateIdentity(),
@@ -935,11 +949,31 @@ export async function protectImageWithSignature(
     throw error;
   }
 
-  storeImagePayloadInCloud(payload).catch((e) => {
-    __debug("protect:storeInCloud:error", { error: String(e) });
-  });
+  // Not cancellable from here on: an aborted request could still land on the server.
+  let upload: Awaited<ReturnType<typeof sendPayloadToCloud>>;
+  try {
+    upload = await sendPayloadToCloud(payload);
+  } catch (error) {
+    await FileSystem.deleteAsync(protectedUri, { idempotent: true }).catch(() => {});
+    throw error;
+  }
+  const outcome = uploadOutcome(upload.status);
 
-  return { protectedUri, payload };
+  if (outcome === "rejected") {
+    // A photo nobody can confirm isn't worth keeping; say why instead.
+    await FileSystem.deleteAsync(protectedUri, { idempotent: true }).catch(() => {});
+    throw new Error(`Couldn't protect this photo. ${uploadFailureText(String(upload.status))}`);
+  }
+
+  if (outcome === "retry") {
+    if (!canQueueUploads()) {
+      await FileSystem.deleteAsync(protectedUri, { idempotent: true }).catch(() => {});
+      throw new Error("Couldn't reach the server. Try again when you're online.");
+    }
+    await queueUpload(upload.url, upload.authorization, upload.body, watermarkId);
+  }
+
+  return { protectedUri, payload, uploaded: outcome === "uploaded" };
 }
 
 export async function verifySignedImage(
@@ -1033,12 +1067,19 @@ export async function verifySignedImage(
   // An aborted lookup reports "offline"; make sure a cancel stays a cancel.
   await throwIfCancelled(options);
 
+  // This phone protected the photo but its record hasn't reached the registry yet.
+  const waitingToUpload = (await getUploadQueueState()).pending?.watermarkId === watermarkId;
+  const waitingSummary =
+    "Not edited since it was protected. Its record is still waiting to upload, so who protected it can be checked once that's done.";
+
   // Registry unreachable: only the checks done on the phone count.
   if (cloudLookup.status === "offline" || cloudLookup.status === "server_error") {
     const reason: Unreachable = cloudLookup.status === "offline" ? "network" : "server";
     return {
       status: "OFFLINE",
-      summary: `Not edited since it was protected. ${needsOnline(reason, "who protected it")}`,
+      summary: waitingToUpload
+        ? waitingSummary
+        : `Not edited since it was protected. ${needsOnline(reason, "who protected it")}`,
       checks: { ...checks, cloudCheck: "offline" },
       watermarkId,
       shaMatch: hashCheck,
@@ -1055,7 +1096,7 @@ export async function verifySignedImage(
   if (cloudLookup.status === "not_found" || !cloudLookup.payload) {
     return {
       status: "INTEGRITY_VERIFIED",
-      summary: "Not edited, but we couldn't confirm the device that protected it.",
+      summary: waitingToUpload ? waitingSummary : "Not edited, but we couldn't confirm the device that protected it.",
       checks: { ...checks, cloudCheck: "failed" },
       watermarkId,
       shaMatch: hashCheck,

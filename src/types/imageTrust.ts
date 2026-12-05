@@ -46,4 +46,6 @@ export interface VerificationResult {
 export interface ProtectResult {
   protectedUri: string;
   payload: SignedImagePayload;
+  // false: the record is waiting in the upload queue.
+  uploaded: boolean;
 }

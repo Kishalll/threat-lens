@@ -5,6 +5,7 @@ import { THEME } from "../../constants/theme";
 import { makeStyles, useTheme } from "../../hooks/useTheme";
 import { canUseAppLock, unlock } from "../../services/appLock";
 import { clearAllAppData } from "../../services/dataReset";
+import { useUploadQueueStore } from "../../stores/uploadQueueStore";
 import { testNimKey } from "../../services/nimService";
 import { syncNimKeyToNative } from "../../services/nativeSettings";
 import { getActiveNimKey, removeUserNimKey, saveUserNimKey } from "../../services/secureKeyService";
@@ -121,6 +122,9 @@ export default function GeneralSettings() {
       title: "Clear all data?",
       message:
         "This deletes your scan history, monitored accounts and breach results, all settings and your NVIDIA key. " +
+        (useUploadQueueStore.getState().pending
+          ? "Your last protected photo hasn't uploaded yet and will lose its record. "
+          : "") +
         "Your device identity and images you already saved stay. This can't be undone.",
       confirmLabel: "Clear all",
       onConfirm: async () => {

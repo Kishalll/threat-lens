@@ -11,8 +11,10 @@ import {
   type TrackedSuggestion,
 } from "./dashboardDerived";
 import {
+  countProtectedImages,
   getActedSuggestionIds,
   insertActedSuggestion,
+  insertProtectedImage,
 } from "../services/storageService";
 
 export type { SuggestionSource, TrackedSuggestion } from "./dashboardDerived";
@@ -53,7 +55,10 @@ export interface DashboardState {
       | Partial<DashboardState>
       | ((state: DashboardState) => Partial<DashboardState>)
   ) => void;
-  incrementProtectedImagesCount: () => void;
+  // The count comes from the database, so it survives restarts.
+  loadProtectedImagesCount: () => Promise<void>;
+  // Only called once a photo's record has reached the registry.
+  recordProtectedImage: (watermarkId: string) => Promise<void>;
   registerSuggestions: (
     source: SuggestionSource,
     sourceId: string,
@@ -91,10 +96,21 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
     });
   },
 
-  incrementProtectedImagesCount: () => {
-    get().updateDashboardData((state) => ({
-      protectedImagesCount: state.protectedImagesCount + 1,
-    }));
+  loadProtectedImagesCount: async () => {
+    try {
+      get().updateDashboardData({ protectedImagesCount: await countProtectedImages() });
+    } catch (error) {
+      console.warn("[dashboardStore] Failed to load protected photo count", error);
+    }
+  },
+
+  recordProtectedImage: async (watermarkId) => {
+    try {
+      await insertProtectedImage(watermarkId);
+    } catch (error) {
+      console.warn("[dashboardStore] Failed to save protected photo", error);
+    }
+    await get().loadProtectedImagesCount();
   },
 
   registerSuggestions: (source, sourceId, suggestionTexts, options) => {

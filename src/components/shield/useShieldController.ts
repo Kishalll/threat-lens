@@ -21,7 +21,9 @@ import { getKey, setKey, PROTECTED_EXPORT_DIR_URI_KEY } from "../../services/sec
 import type { ThemeColors } from "../../constants/theme";
 import { log } from "../../utils/activityLog";
 import { endBusy, startBusy } from "../../stores/busyStore";
+import { useUploadQueueStore } from "../../stores/uploadQueueStore";
 import type { ToastVariant } from "../../hooks/useToast";
+import type { ConfirmRequest } from "../settings/ConfirmDialog";
 
 export type ShieldMode = "protect" | "verify";
 export type ProtectStep = "idle" | "picked" | "signing" | "cancelling" | "done" | "error";
@@ -117,6 +119,42 @@ export function useShieldController(showToast: (msg: string, variant?: ToastVari
   useEffect(() => {
     void loadSettings();
   }, [loadSettings]);
+
+  const uploadPending = useUploadQueueStore((state) => state.pending);
+  const uploadResult = useUploadQueueStore((state) => state.result);
+  const lastUploadedAt = useUploadQueueStore((state) => state.lastUploadedAt);
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
+
+  // Check the queue when Shield opens, then every few seconds while a payload waits.
+  useEffect(() => {
+    void useUploadQueueStore.getState().refresh();
+  }, []);
+
+  useEffect(() => {
+    if (!uploadPending) return;
+    const timer = setInterval(() => void useUploadQueueStore.getState().refresh(), 5000);
+    return () => clearInterval(timer);
+  }, [uploadPending]);
+
+  // Say so when a waiting upload finishes while Shield is open.
+  const seenUploadRef = useRef(lastUploadedAt);
+  useEffect(() => {
+    if (lastUploadedAt > seenUploadRef.current) {
+      seenUploadRef.current = lastUploadedAt;
+      showToast("Your protected photo finished uploading.", "success");
+    }
+  }, [lastUploadedAt, showToast]);
+
+  const stopUpload = useCallback(() => {
+    setConfirm({
+      title: "Stop uploading?",
+      message:
+        "Your last protected photo will keep its watermark, but its record won't reach the server. " +
+        "It can still be checked for edits, but not for who protected it.",
+      confirmLabel: "Stop",
+      onConfirm: () => void useUploadQueueStore.getState().stop(),
+    });
+  }, []);
 
   const resetProtectState = useCallback(() => {
     // Invalidate and abort any in-flight protect run so it cannot overwrite the reset state.
@@ -220,9 +258,16 @@ export function useShieldController(showToast: (msg: string, variant?: ToastVari
       setProtectPayload(result.payload);
       setProtectStep("done");
 
-      log("img_protected", "Successfully signed image");
+      log("img_protected", result.uploaded ? "Signed and uploaded image" : "Signed image, upload queued");
 
-      useDashboardStore.getState().incrementProtectedImagesCount();
+      if (result.uploaded) {
+        if (result.payload.watermarkId) {
+          await useDashboardStore.getState().recordProtectedImage(result.payload.watermarkId);
+        }
+      } else {
+        showToast("Protected. It'll upload when you're online.", "info");
+      }
+      await useUploadQueueStore.getState().refresh();
       await loadSettings();
     } catch (error) {
       if (isStale()) {
@@ -251,7 +296,7 @@ export function useShieldController(showToast: (msg: string, variant?: ToastVari
         protectCancelledRef.current = false;
       }
     }
-  }, [loadSettings, protectSourceUri]);
+  }, [loadSettings, protectSourceUri, showToast]);
 
   const cancelProtectFlow = useCallback(() => {
     const controller = protectAbortRef.current;
@@ -523,5 +568,12 @@ export function useShieldController(showToast: (msg: string, variant?: ToastVari
     runVerifyFlow,
     saveToGallery,
     selectMode,
+    uploadPending,
+    uploadResult,
+    retryUpload: useUploadQueueStore.getState().retryNow,
+    stopUpload,
+    dismissUploadResult: useUploadQueueStore.getState().dismiss,
+    confirm,
+    closeConfirm: () => setConfirm(null),
   };
 }

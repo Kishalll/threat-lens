@@ -27,6 +27,8 @@ interface ProtectPanelProps {
   onProtect: () => void;
   onSave: () => void;
   onCancel: () => void;
+  // A protected photo is still waiting to upload; only one at a time.
+  uploadPending: boolean;
 }
 
 export default function ProtectPanel({
@@ -40,6 +42,7 @@ export default function ProtectPanel({
   onProtect,
   onSave,
   onCancel,
+  uploadPending,
 }: ProtectPanelProps) {
   const { colors } = useTheme();
   const isSigning = protectStep === "signing";
@@ -111,10 +114,10 @@ export default function ProtectPanel({
         <Pressable
           style={({ pressed }) => [
             styles.primaryButton,
-            (!protectSourceUri || isBusy) && styles.disabledButton,
+            (!protectSourceUri || isBusy || uploadPending) && styles.disabledButton,
             pressed && styles.pressedButton,
           ]}
-          disabled={!protectSourceUri || isBusy}
+          disabled={!protectSourceUri || isBusy || uploadPending}
           onPress={onProtect}
         >
           {isBusy ? (

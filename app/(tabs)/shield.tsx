@@ -5,6 +5,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import ProtectPanel from "../../src/components/shield/ProtectPanel";
 import SettingsPanel from "../../src/components/shield/SettingsPanel";
 import VerifyPanel from "../../src/components/shield/VerifyPanel";
+import UploadQueueCard from "../../src/components/shield/UploadQueueCard";
+import ConfirmDialog from "../../src/components/settings/ConfirmDialog";
 import {
   statusMeta,
   type ShieldMode,
@@ -49,6 +51,13 @@ export default function ShieldScreen() {
     runVerifyFlow,
     saveToGallery,
     selectMode,
+    uploadPending,
+    uploadResult,
+    retryUpload,
+    stopUpload,
+    dismissUploadResult,
+    confirm,
+    closeConfirm,
   } = useShieldController(showToast);
 
   return (
@@ -102,6 +111,15 @@ export default function ShieldScreen() {
         contentContainerStyle={{ paddingBottom: insets.bottom + 96 }}
         showsVerticalScrollIndicator={false}
       >
+        <UploadQueueCard
+          styles={styles}
+          pending={uploadPending}
+          result={uploadResult}
+          onRetry={retryUpload}
+          onStop={stopUpload}
+          onDismiss={dismissUploadResult}
+        />
+
         <Text style={styles.sectionTitle}>{modeTitle} </Text>
 
         {mode === "protect" ? (
@@ -122,6 +140,7 @@ export default function ShieldScreen() {
               void saveToGallery();
             }}
             onCancel={cancelProtectFlow}
+            uploadPending={uploadPending !== null}
           />
         ) : null}
 
@@ -152,6 +171,7 @@ export default function ShieldScreen() {
         ) : null}
       </ScrollView>
       {ToastComponent}
+      <ConfirmDialog request={confirm} onClose={closeConfirm} />
     </View>
   );
 }

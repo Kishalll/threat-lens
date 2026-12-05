@@ -358,3 +358,19 @@ export async function getActedSuggestionIds(): Promise<Set<string>> {
   }
   return actedIds;
 }
+
+// One row per protected photo whose record reached the registry. Keyed by watermark ID,
+// so the same photo is never counted twice.
+export async function insertProtectedImage(watermarkId: string): Promise<void> {
+  await withDatabase((database) =>
+    database.runAsync("INSERT OR IGNORE INTO watermark_log (uuid, timestamp) VALUES (?, ?)", [watermarkId, Date.now()])
+  );
+}
+
+export async function countProtectedImages(): Promise<number> {
+  const row = await withDatabase((database) =>
+    database.getFirstAsync("SELECT COUNT(*) AS count FROM watermark_log")
+  );
+  const count = Number((row as { count?: unknown } | null)?.count);
+  return Number.isFinite(count) ? count : 0;
+}

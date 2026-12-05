@@ -29,6 +29,8 @@ When you protect an image, the app:
 
 The watermark is invisible and survives normal JPEG saving. Nothing is stored in EXIF metadata. You can cancel while it runs; a cancelled run keeps nothing and uploads nothing.
 
+If you're offline, the photo is still protected and its payload waits on the phone. It uploads by itself once you're back online, even with the app closed. Only one can wait at a time, so Protect is paused until it's done, and you can stop it from the Shield screen. If the upload fails for good, the Shield screen (or a notification) tells you why. That photo can then still be checked for edits, but not for who protected it.
+
 **Verifying an image:**
 
 The app reads the watermark from the image, then checks it locally and against the cloud registry. The cloud check always runs. You can cancel while it runs.

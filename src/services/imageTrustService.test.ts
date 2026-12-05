@@ -23,7 +23,15 @@ jest.mock("expo-image-manipulator", () => ({
   SaveFormat: { JPEG: "jpeg" },
 }));
 jest.mock("expo-constants", () => ({ __esModule: true, default: { expoConfig: {} } }));
-jest.mock("react-native", () => ({ Platform: { OS: "android", Version: 35, constants: {} } }));
+jest.mock("react-native", () => ({
+  Platform: { OS: "android", Version: 35, constants: {} },
+  NativeModules: {
+    NotificationModule: {
+      getImageUploadState: jest.fn().mockResolvedValue("{}"),
+      queueImageUpload: jest.fn().mockResolvedValue(true),
+    },
+  },
+}));
 jest.mock("uuid", () => {
   let n = 0;
   return { v4: () => `id-${++n}` };
@@ -185,6 +193,77 @@ test("protect starts over with a new install ID when the registry has another ke
   expect(registered).toHaveLength(2);
   expect(registered[1]).not.toBe(registered[0]);
   expect(result.payload.installID).toBe(registered[1]);
+});
+
+describe("protect and the upload", () => {
+  const native = jest.requireMock("react-native").NativeModules.NotificationModule as {
+    getImageUploadState: jest.Mock;
+    queueImageUpload: jest.Mock;
+  };
+  const fileSystem = jest.requireMock("expo-file-system/legacy") as { deleteAsync: jest.Mock };
+
+  // Registration works; the store answers with `store`.
+  function registryWithStore(store: () => Promise<Response>) {
+    process.env.EXPO_PUBLIC_TRUST_REGISTRY_REGISTER_URL = "https://register.test";
+    fetchMock.mockImplementation(async (url: string) =>
+      url === "https://register.test"
+        ? response(200, { ok: true, masterCert: "cert", cloudVerifyURL: "https://verify.test" })
+        : store()
+    );
+  }
+
+  beforeEach(() => native.getImageUploadState.mockResolvedValue("{}"));
+
+  test("a stored record means uploaded, nothing queued", async () => {
+    registryWithStore(() => Promise.resolve(response(200, { ok: true })));
+    const result = await protectImageWithSignature("file://photo.jpg");
+    expect(result.uploaded).toBe(true);
+    expect(native.queueImageUpload).not.toHaveBeenCalled();
+  });
+
+  test("no internet queues the exact request for later", async () => {
+    registryWithStore(() => Promise.reject(new TypeError("Network request failed")));
+    const result = await protectImageWithSignature("file://photo.jpg");
+    expect(result.uploaded).toBe(false);
+    expect(native.queueImageUpload).toHaveBeenCalledTimes(1);
+    const [url, , body, watermarkId] = native.queueImageUpload.mock.calls[0];
+    expect(url).toBe("https://image.test/store");
+    expect(JSON.parse(body).payload.signature).toBe(result.payload.signature);
+    expect(watermarkId).toBe(result.payload.watermarkId);
+  });
+
+  test("a server error queues too", async () => {
+    registryWithStore(() => Promise.resolve(response(503, {})));
+    expect((await protectImageWithSignature("file://photo.jpg")).uploaded).toBe(false);
+    expect(native.queueImageUpload).toHaveBeenCalledTimes(1);
+  });
+
+  test("409 fails protect, deletes the new file and says why", async () => {
+    registryWithStore(() => Promise.resolve(response(409, { error: "Already protected by another device" })));
+    await expect(protectImageWithSignature("file://photo.jpg")).rejects.toThrow(
+      "Couldn't protect this photo. Another device already protected this photo."
+    );
+    expect(fileSystem.deleteAsync).toHaveBeenCalled();
+    expect(native.queueImageUpload).not.toHaveBeenCalled();
+  });
+
+  test("a waiting upload blocks the next protect", async () => {
+    native.getImageUploadState.mockResolvedValue(JSON.stringify({ pending: { watermarkId: "w1" } }));
+    fetchMock.mockClear();
+    await expect(protectImageWithSignature("file://photo.jpg")).rejects.toThrow("still waiting to upload");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+test("verifying a photo whose record is still queued says so", async () => {
+  const native = jest.requireMock("react-native").NativeModules.NotificationModule as { getImageUploadState: jest.Mock };
+  native.getImageUploadState.mockResolvedValue(JSON.stringify({ pending: { watermarkId: WATERMARK } }));
+  registry(() => Promise.resolve(response(404, {})));
+
+  const result = await verifySignedImage("file://photo.jpg");
+
+  expect(result.summary).toContain("still waiting to upload");
+  native.getImageUploadState.mockResolvedValue("{}");
 });
 
 test("online with no record stays INTEGRITY_VERIFIED", async () => {

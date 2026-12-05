@@ -1,10 +1,15 @@
 import type { ScanResult } from "../types";
 import { useDashboardStore } from "./dashboardStore";
 
-jest.mock("../services/storageService", () => ({
-  insertActedSuggestion: jest.fn().mockResolvedValue(undefined),
-  getActedSuggestionIds: jest.fn().mockResolvedValue(new Set<string>()),
-}));
+jest.mock("../services/storageService", () => {
+  const protectedIds = new Set<string>();
+  return {
+    insertActedSuggestion: jest.fn().mockResolvedValue(undefined),
+    getActedSuggestionIds: jest.fn().mockResolvedValue(new Set<string>()),
+    insertProtectedImage: jest.fn(async (id: string) => void protectedIds.add(id)),
+    countProtectedImages: jest.fn(async () => protectedIds.size),
+  };
+});
 
 import {
   getActedSuggestionIds,
@@ -171,4 +176,12 @@ describe("dashboardStore saved ticks across a restart", () => {
       expect.objectContaining({ id: "breach-b1-1", acted: false }),
     ]);
   });
+});
+
+test("a protected photo counts once, from the database", async () => {
+  await useDashboardStore.getState().recordProtectedImage("wm-1");
+  await useDashboardStore.getState().recordProtectedImage("wm-1");
+  await useDashboardStore.getState().recordProtectedImage("wm-2");
+
+  expect(useDashboardStore.getState().protectedImagesCount).toBe(2);
 });

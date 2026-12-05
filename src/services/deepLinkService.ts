@@ -4,6 +4,7 @@ export type ThreatLensRoute =
   | { type: "scan-result"; encodedResult: string; source: "notification" }
   | { type: "breach-detail"; breachId: string }
   | { type: "breach-list" }
+  | { type: "shield" }
   | { type: "scanner-prefill"; prefill: string }
   | { type: "shared-text"; text: string }
   | { type: "unknown" };
@@ -57,6 +58,10 @@ export function parseThreatLensUrl(url: string | null): ThreatLensRoute | null {
     if (prefill && prefill.trim().length > 0) {
       return { type: "scanner-prefill", prefill };
     }
+  }
+
+  if (host === "shield") {
+    return { type: "shield" };
   }
 
   if (host === "breach") {
