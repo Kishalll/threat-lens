@@ -77,6 +77,19 @@ export default {
         message: 'This installID is revoked and cannot be re-registered.',
       }, 403);
     }
+
+    // Install IDs are public (they're in every image record), so one can't be moved to another key.
+    if (existing && existing.publicKey !== publicKey) {
+      if (DEBUG) {
+        console.log('[register] Key change refused:', installID);
+      }
+      return jsonResponse({
+        ok: false,
+        status: 'KEY_MISMATCH',
+        installID,
+        error: 'This install ID belongs to another key.',
+      }, 409);
+    }
     
     // Build master certificate
     const certPayload: MasterCert = {

@@ -80,6 +80,7 @@ export interface ImageStoreResponse {
   ok: boolean;
   watermarkId: string;
   storedAt: string;
+  alreadyStored?: boolean;
 }
 
 export interface ImageLookupResponse {

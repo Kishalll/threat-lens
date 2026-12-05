@@ -1,7 +1,7 @@
 // ThreatLens Image Registry Endpoint
 // Stores and looks up signed payloads for DCT-watermarked images
 
-import { utcNowIso, timingSafeEqual } from './crypto';
+import { canonicalJson, utcNowIso, timingSafeEqual, verifySignature } from './crypto';
 import type {
   Env,
   ImageStoreRequest,
@@ -98,17 +98,51 @@ export default {
         return jsonResponse({ error: 'payload is required' }, 400);
       }
 
-      const installID = typeof payload.installID === 'string' ? payload.installID : 'unknown';
+      const { signature, ...unsigned } = payload;
+      const installID = typeof payload.installID === 'string' ? payload.installID.trim() : '';
+      const publicKey = typeof payload.publicKey === 'string' ? payload.publicKey : '';
+      if (!installID || !publicKey || typeof signature !== 'string') {
+        return jsonResponse({ error: 'payload needs installID, publicKey and signature' }, 400);
+      }
+      if (typeof payload.watermarkId !== 'string' || payload.watermarkId.trim().toLowerCase() !== watermarkId) {
+        return jsonResponse({ error: 'payload watermarkId does not match' }, 400);
+      }
+
+      // Only a registered, active device can add a record, and only with its own key.
+      const device = await env.DB.prepare(
+        'SELECT publicKey, revoked FROM trust_registry WHERE installID = ?'
+      ).bind(installID).first<{ publicKey: string; revoked: number }>();
+      if (!device || device.revoked === 1) {
+        return jsonResponse({ error: 'Device is not registered or has been revoked' }, 403);
+      }
+      if (device.publicKey !== publicKey) {
+        return jsonResponse({ error: 'Payload key does not match the registered device' }, 403);
+      }
+      // Everything except the signature is signed, so no field can be added or changed.
+      if (!(await verifySignature(canonicalJson(unsigned), signature, publicKey))) {
+        return jsonResponse({ error: 'Invalid payload signature' }, 400);
+      }
+
       const nowIso = utcNowIso();
       const payloadJson = JSON.stringify(payload);
 
       try {
-        await env.DB.prepare(`
+        // First upload wins; an existing record is never replaced.
+        const inserted = await env.DB.prepare(`
           INSERT INTO image_registry (watermarkId, installID, payloadJson, createdAt)
           VALUES (?, ?, ?, ?)
-          ON CONFLICT(watermarkId) DO UPDATE SET
-            payloadJson = excluded.payloadJson
+          ON CONFLICT(watermarkId) DO NOTHING
         `).bind(watermarkId, installID, payloadJson, nowIso).run();
+
+        if (inserted.meta.changes === 0) {
+          const owner = await env.DB.prepare(
+            'SELECT installID FROM image_registry WHERE watermarkId = ?'
+          ).bind(watermarkId).first<{ installID: string }>();
+          if (owner?.installID !== installID) {
+            return jsonResponse({ error: 'Already protected by another device' }, 409);
+          }
+          return jsonResponse({ ok: true, watermarkId, storedAt: nowIso, alreadyStored: true }, 200);
+        }
 
         if (DEBUG) {
           console.log('[image:store] Stored watermark payload:', watermarkId);

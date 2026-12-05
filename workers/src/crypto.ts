@@ -10,6 +10,34 @@ export function canonicalJson(obj: unknown): string {
   return JSON.stringify(sortObject(obj), null, 0);
 }
 
+/**
+ * Check a device signature: ECDSA P-256 with SHA-256, signature as base64 r||s (64 bytes),
+ * public key as base64 uncompressed point. This is how the app signs image payloads.
+ */
+export async function verifySignature(message: string, signatureB64: string, publicKeyB64: string): Promise<boolean> {
+  try {
+    const key = await crypto.subtle.importKey(
+      'raw',
+      base64ToBytes(publicKeyB64),
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['verify']
+    );
+    return await crypto.subtle.verify(
+      { name: 'ECDSA', hash: { name: 'SHA-256' } },
+      key,
+      base64ToBytes(signatureB64),
+      new TextEncoder().encode(message)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function base64ToBytes(value: string): Uint8Array {
+  return Uint8Array.from(atob(value), (c) => c.charCodeAt(0));
+}
+
 function sortObject(obj: unknown): unknown {
   if (Array.isArray(obj)) {
     return obj.map(sortObject);

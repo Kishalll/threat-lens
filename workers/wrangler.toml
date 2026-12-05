@@ -10,15 +10,5 @@ binding = "DB"
 database_name = "threatlens_trust_registry"
 database_id = "9c724f1c-be59-4891-b054-d7ba76f0c004"
 
-# Workers for each endpoint
-[[workers]]
-name = "threatlens-register"
-main = "src/register.ts"
-
-[[workers]]
-name = "threatlens-verify"
-main = "src/verify.ts"
-
-[[workers]]
-name = "threatlens-image"
-main = "src/image.ts"
+# Three workers share this config; deploy each by name (see package.json):
+#   npm run deploy:register | deploy:verify | deploy:image

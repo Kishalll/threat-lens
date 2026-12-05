@@ -217,6 +217,10 @@ The Shield area remains exactly:
 - `src/services/secureKeyService.ts` resolves endpoints across Cloudflare Worker subdomains (`threatlens-register`, `threatlens-verify`, and `threatlens-image`) as well as path-based URLs (`/register`, `/verify`, `/image`).
 - Explicit environment overrides (`EXPO_PUBLIC_TRUST_REGISTRY_REGISTER_URL`, `EXPO_PUBLIC_TRUST_REGISTRY_VERIFY_URL`, and `EXPO_PUBLIC_TRUST_REGISTRY_IMAGE_URL`) take precedence when set.
 - Remote Cloudflare D1 database maintains two tables: `trust_registry` for device identities and `image_registry` for DCT-watermarked image payloads.
+- Register refuses an install ID that is already registered with a different public key (409, status `KEY_MISMATCH`). Re-registering with the same key refreshes the certificate. When the app gets `KEY_MISMATCH` it creates a new install ID and registers once more.
+- Image store accepts a payload only from a registered, non-revoked device whose registered key matches the payload's key, with a valid signature over every field except `signature`, and with a `watermarkId` that matches the request. Otherwise 400 (bad payload) or 403 (device).
+- The first upload for a watermark wins and is never replaced. The same device sending it again gets 200 with `alreadyStored: true`; another device gets 409.
+- Workers are deployed with the wrangler CLI from `workers/` (`npm run deploy:register`, `deploy:verify`, `deploy:image`). Secrets live in Cloudflare and survive deploys.
 
 ### Android Protected Folder Behavior
 

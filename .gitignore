@@ -68,3 +68,4 @@ gcloud-firebase-migration.md
 
 # Wrangler
 workers/.wrangler/
+workers/.dev.vars

@@ -477,7 +477,8 @@ async function throwIfCancelled(options?: ProtectCancelOptions): Promise<void> {
 
 async function ensureDeviceRegistration(
   identity: DeviceIdentity,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  isRetry = false
 ): Promise<DeviceIdentity> {
   if (identity.masterCert && identity.cloudVerifyURL) {
     const cachedCertIsValid = await isMasterCertValidForIdentity(
@@ -543,6 +544,14 @@ async function ensureDeviceRegistration(
     cloudVerifyURL: typeof parsed.cloudVerifyURL === "string" ? parsed.cloudVerifyURL : null,
     error: parsed.error ?? null,
   });
+
+  // The registry has another key for this install ID (this phone lost its key but kept the ID).
+  // That ID can never be ours again, so start over with a fresh one.
+  if (response.status === 409 && parsed.status === "KEY_MISMATCH" && !isRetry) {
+    const installID = uuidv4();
+    await setSecureItem(DEVICE_INSTALL_ID_KEY, installID);
+    return ensureDeviceRegistration({ ...identity, installID, masterCert: null, cloudVerifyURL: null }, signal, true);
+  }
 
   if (!response.ok) {
     const message =

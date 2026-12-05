@@ -3,33 +3,45 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { utf8ToBytes } from "@noble/hashes/utils.js";
 
 jest.mock("react-native-get-random-values", () => ({}));
-jest.mock("expo-secure-store", () => ({
-  getItemAsync: jest.fn().mockResolvedValue(null),
-  setItemAsync: jest.fn(),
-  deleteItemAsync: jest.fn(),
-}));
+jest.mock("expo-secure-store", () => {
+  const store = new Map<string, string>();
+  return {
+    getItemAsync: async (key: string) => store.get(key) ?? null,
+    setItemAsync: async (key: string, value: string) => void store.set(key, value),
+    deleteItemAsync: async (key: string) => void store.delete(key),
+  };
+});
 jest.mock("expo-file-system/legacy", () => ({
   readAsStringAsync: jest.fn().mockResolvedValue("AAAA"),
+  writeAsStringAsync: jest.fn().mockResolvedValue(undefined),
+  deleteAsync: jest.fn().mockResolvedValue(undefined),
+  cacheDirectory: "file:///cache/",
   EncodingType: { Base64: "base64" },
 }));
-jest.mock("expo-image-manipulator", () => ({}));
+jest.mock("expo-image-manipulator", () => ({
+  manipulateAsync: jest.fn().mockResolvedValue({ base64: "AAAA", uri: "file:///cache/in.jpg" }),
+  SaveFormat: { JPEG: "jpeg" },
+}));
 jest.mock("expo-constants", () => ({ __esModule: true, default: { expoConfig: {} } }));
 jest.mock("react-native", () => ({ Platform: { OS: "android", Version: 35, constants: {} } }));
-jest.mock("uuid", () => ({ v4: () => "id" }));
+jest.mock("uuid", () => {
+  let n = 0;
+  return { v4: () => `id-${++n}` };
+});
 // A flat grey 16x16 image: its dHash is all zeros, matching the watermark below.
 jest.mock("jpeg-js", () => ({
   __esModule: true,
   default: {
     decode: () => ({ width: 16, height: 16, data: new Uint8Array(16 * 16 * 4).fill(128) }),
-    encode: jest.fn(),
+    encode: () => ({ data: new Uint8Array(4) }),
   },
 }));
 jest.mock("../utils/dctWatermark", () => ({
   extractDctWatermark: () => ({ watermarkHex: "1234567890abcdef0000000000000000", confidence: 1 }),
-  embedDctWatermark: jest.fn(),
+  embedDctWatermark: (rgba: Uint8Array) => ({ success: true, modifiedRgba: rgba }),
 }));
 
-import { verifySignedImage } from "./imageTrustService";
+import { protectImageWithSignature, verifySignedImage } from "./imageTrustService";
 import type { SignedImagePayload } from "../types/imageTrust";
 
 const WATERMARK = "1234567890abcdef0000000000000000";
@@ -152,6 +164,27 @@ test("every check passing still gives AUTHENTIC", async () => {
 
   expect(result.status).toBe("AUTHENTIC");
   expect(result.checks.cloudCheck).toBe("passed");
+});
+
+test("protect starts over with a new install ID when the registry has another key for it", async () => {
+  process.env.EXPO_PUBLIC_TRUST_REGISTRY_REGISTER_URL = "https://register.test";
+  const registered: string[] = [];
+  fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (url === "https://register.test") {
+      const { installID } = JSON.parse(String(init?.body));
+      registered.push(installID);
+      return registered.length === 1
+        ? response(409, { ok: false, status: "KEY_MISMATCH", error: "This install ID belongs to another key." })
+        : response(200, { ok: true, masterCert: "cert", cloudVerifyURL: "https://verify.test" });
+    }
+    return response(200, { ok: true });
+  });
+
+  const result = await protectImageWithSignature("file://photo.jpg");
+
+  expect(registered).toHaveLength(2);
+  expect(registered[1]).not.toBe(registered[0]);
+  expect(result.payload.installID).toBe(registered[1]);
 });
 
 test("online with no record stays INTEGRITY_VERIFIED", async () => {
