@@ -318,10 +318,12 @@ export default function BreachScreen() {
           </ScrollView>
         )}
 
+        {breachStore.scanError && !breachStore.isScanning ? (
+          <Text style={styles.errorText}>{breachStore.scanError}</Text>
+        ) : null}
+
         {filteredBreaches.length === 0 && !breachStore.isScanning ? (
-          breachStore.scanError ? (
-            <Text style={styles.errorText}>{breachStore.scanError}</Text>
-          ) : (
+          breachStore.scanError ? null : (
             <Text style={styles.safeText}>
               {selectedCredentialFilter === ALL_FILTER
                 ? "No breaches found."
@@ -541,6 +543,7 @@ const useStyles = makeStyles((colors) => ({
     color: colors.danger,
     fontFamily: THEME.fontFamily.dmSans,
     marginTop: 8,
+    marginBottom: 8,
   },
   breachCard: {
     backgroundColor: colors.surface,

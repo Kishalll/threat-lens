@@ -125,6 +125,8 @@ Unless the user explicitly changes product behavior, refactors must preserve the
   - `aiGuidance`
 - Breaches are sorted newest first by breach date.
 - Active breach count for the dashboard reflects unresolved breaches.
+- A failed scan (offline, rate limited, provider down) keeps the last results and shows the error above them. It never clears saved breaches.
+- The error on screen is generic and doesn't name the breach services. The detailed cause goes to the log.
 
 ### Background Checks
 

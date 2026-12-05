@@ -379,22 +379,9 @@ export const useBreachStore = create<BreachState>()((set, get) => ({
 
     } catch (error) {
       console.error("Scan failed", error);
-      const message =
-        error instanceof Error && error.message.trim().length > 0
-          ? error.message
-          : "Couldn't check for breaches.";
-
-      set({
-        breaches: [],
-        isScanning: false,
-        scanError: `${message} Try again.`,
-      });
-
-      persistBreachCacheAsync([]);
-      useDashboardStore.getState().updateDashboardData({
-        activeBreachesCount: 0,
-      });
-      useDashboardStore.getState().pruneSuggestionsForSource("breach", []);
+      // A failed check says nothing about the breaches already found, so keep them.
+      // The real cause (which service, rate limit) stays in the log; the screen gets one plain message.
+      set({ isScanning: false, scanError: "Couldn't check for breaches. Check your internet and try again." });
     }
   }
 }));
