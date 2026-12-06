@@ -1,0 +1,40 @@
+{
+  "chat": [
+    "com.whatsapp",
+    "com.whatsapp.w4b",
+    "com.google.android.apps.messaging",
+    "com.google.android.apps.googlevoice",
+    "com.android.mms",
+    "com.samsung.android.messaging",
+    "com.sonyericsson.conversations",
+    "com.miui.smsextra",
+    "com.oneplus.mms",
+    "com.oplus.message",
+    "com.coloros.message",
+    "com.vivo.messaging",
+    "com.htc.sense.mms",
+    "com.huawei.message",
+    "org.telegram.messenger",
+    "org.telegram.plus",
+    "org.thoughtcrime.securesms",
+    "com.facebook.orca",
+    "com.instagram.android",
+    "com.discord",
+    "jp.naver.line.android",
+    "com.tencent.mm",
+    "com.viber.voip",
+    "com.kakao.talk",
+    "com.zing.zalo",
+    "com.skype.raider",
+    "com.microsoft.teams",
+    "com.bbm"
+  ],
+  "email": [
+    "com.google.android.gm",
+    "com.microsoft.office.outlook",
+    "com.yahoo.mobile.client.android.mail",
+    "ch.protonmail.android",
+    "com.samsung.android.email.provider",
+    "com.sonyericsson.email"
+  ]
+}

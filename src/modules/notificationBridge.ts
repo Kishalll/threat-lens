@@ -56,46 +56,6 @@ function normalizeText(value: string): string {
   return value.replace(/\s+/g, " ").trim().toLowerCase();
 }
 
-function shouldClassify(
-  packageName: string,
-  title: string,
-  text: string,
-  category: string,
-  isOngoing: boolean
-): boolean {
-  const now = Date.now();
-  if (now < classificationPausedUntil) {
-    return false;
-  }
-
-  if (!isLikelyMessagingPackage(packageName)) {
-    return false;
-  }
-
-  if (isNoiseText(title, text)) {
-    return false;
-  }
-
-  if (isLikelySystemOrServiceNotification(category, isOngoing)) {
-    return false;
-  }
-
-  if (isLowSignalNotification(packageName, title, text)) {
-    return false;
-  }
-
-  cleanupOldEntries(recentFingerprints, DUPLICATE_WINDOW_MS, now);
-
-  const fingerprint = `${packageName.toLowerCase()}::${normalizeText(text)}`;
-  const lastSeenAt = recentFingerprints.get(fingerprint);
-  if (typeof lastSeenAt === "number" && now - lastSeenAt < DUPLICATE_WINDOW_MS) {
-    return false;
-  }
-
-  recentFingerprints.set(fingerprint, now);
-  return true;
-}
-
 function parseRetryAfterMs(message: string): number {
   const normalized = message.toLowerCase();
 
@@ -269,6 +229,11 @@ export function initializeNotificationInterceptor() {
       }
 
       const now = Date.now();
+      // Paused for a while after the AI said it's busy or out of quota.
+      if (now < classificationPausedUntil) {
+        return;
+      }
+
       cleanupOldEntries(recentFingerprints, DUPLICATE_WINDOW_MS, now);
       const fingerprint = `${packageName.toLowerCase()}::${normalizeText(text)}`;
       const lastSeenAt = recentFingerprints.get(fingerprint);
@@ -276,10 +241,7 @@ export function initializeNotificationInterceptor() {
         log("dedup_skip", `${packageName} | "${text.slice(0, 60)}"`);
         return;
       }
-
-      if (!shouldClassify(packageName, title, text, category, isOngoing)) {
-        return;
-      }
+      recentFingerprints.set(fingerprint, now);
 
       log("intercepted", `${packageName} | "${text.slice(0, 60)}"`);
 

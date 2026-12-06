@@ -47,6 +47,7 @@ Unless the user explicitly changes product behavior, refactors must preserve the
 - The key in use is chosen in this order: the user's own key saved in Home settings, then the built-in `EXPO_PUBLIC_NIM_API_KEY`, then an older key stored on the device.
 - A user key is saved only after a test request succeeds. A 401/403 means rejected; a 429 counts as working.
 - Whichever key is in use is copied to native shared preferences at startup and after every save or removal, so the killed-app worker uses the same key.
+- Known limitation: the built-in key (`EXPO_PUBLIC_NIM_API_KEY`) is compiled into the APK and can be pulled out of it. Kept as is for now, to revisit later (for example with a proxy that keeps the key on a server).
 
 ### Notification Interception Rules
 
@@ -267,7 +268,7 @@ The Shield area remains exactly:
 ### Scanner
 
 - Scan incoming notifications (master switch), per-app switches for supported apps installed on the phone, promo alerts, ask to paste cut-off messages, keep history, clear history.
-- The installed-app list needs the `<queries>` package entries that `withThreatLensConfig.js` adds to the manifest. Keep that list in step with `ALLOWED_MESSAGING_PACKAGES` in `src/utils/notificationFilters.ts`.
+- Supported apps are listed once, in `src/constants/messagingApps.json` (`chat` and `email`). `notificationFilters.ts` reads it, and `withThreatLensConfig.js` uses it for the manifest `<queries>` entries (needed for the installed-app list) and the Kotlin listener and worker. Add or remove an app there only.
 
 ### Breach
 

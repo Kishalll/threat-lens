@@ -1,49 +1,11 @@
+import messagingApps from "../constants/messagingApps.json";
+
 // Filters shared by the in-app listener and the background task, so both
 // paths skip the same noise before anything is sent for classification.
 
-export const ALLOWED_MESSAGING_PACKAGES = new Set([
-  // WhatsApp
-  "com.whatsapp",
-  "com.whatsapp.w4b",
-
-  // SMS apps (common OEM + Google)
-  "com.google.android.apps.messaging",
-  "com.google.android.apps.googlevoice",
-  "com.android.mms",
-  "com.samsung.android.messaging",
-  "com.sonyericsson.conversations",
-  "com.miui.smsextra",
-  "com.oneplus.mms",
-  "com.oplus.message",
-  "com.coloros.message",
-  "com.vivo.messaging",
-  "com.htc.sense.mms",
-  "com.huawei.message",
-
-  // Popular messaging apps
-  "org.telegram.messenger",
-  "org.telegram.plus",
-  "org.thoughtcrime.securesms", // Signal
-  "com.facebook.orca", // Messenger
-  "com.instagram.android",
-  "com.discord",
-  "jp.naver.line.android",
-  "com.tencent.mm", // WeChat
-  "com.viber.voip",
-  "com.kakao.talk",
-  "com.zing.zalo",
-  "com.skype.raider",
-  "com.microsoft.teams",
-  "com.bbm",
-
-  // Email apps (for phishing detection requirement)
-  "com.google.android.gm", // Gmail
-  "com.microsoft.office.outlook",
-  "com.yahoo.mobile.client.android.mail",
-  "ch.protonmail.android",
-  "com.samsung.android.email.provider",
-  "com.sonyericsson.email",
-]);
+// The supported apps live in one file, also read by withThreatLensConfig.js for the
+// manifest and the Kotlin listener and worker. Edit the list there.
+export const ALLOWED_MESSAGING_PACKAGES = new Set([...messagingApps.chat, ...messagingApps.email]);
 
 const IGNORED_PACKAGES = new Set([
   "android",
@@ -141,36 +103,7 @@ const MEDIA_ONLY_PATTERN = /^\W*(?:sent an? )?(?:sticker|photo|video|gif|audio|v
 // Short messages that mention any of these are scanned anyway; lures are often brief.
 const LURE_KEYWORDS = /kyc|otp|cvv|\bpin\b|password|lottery|prize|winner|verify|suspend|block|arrest|urgent|click|tap here|https?:|www\.|link|video|photo|claim|reward|account|bank|new number|refund|upi|gift|\bwon\b|job|invest|loan/i;
 
-const MESSAGING_PACKAGES_WITH_SHORT_FILTER = new Set([
-  "com.whatsapp",
-  "com.whatsapp.w4b",
-  "com.google.android.apps.messaging",
-  "com.google.android.apps.googlevoice",
-  "com.android.mms",
-  "com.samsung.android.messaging",
-  "com.sonyericsson.conversations",
-  "com.miui.smsextra",
-  "com.oneplus.mms",
-  "com.oplus.message",
-  "com.coloros.message",
-  "com.vivo.messaging",
-  "com.htc.sense.mms",
-  "com.huawei.message",
-  "org.telegram.messenger",
-  "org.telegram.plus",
-  "org.thoughtcrime.securesms",
-  "com.facebook.orca",
-  "com.instagram.android",
-  "com.discord",
-  "jp.naver.line.android",
-  "com.tencent.mm",
-  "com.viber.voip",
-  "com.kakao.talk",
-  "com.zing.zalo",
-  "com.skype.raider",
-  "com.microsoft.teams",
-  "com.bbm",
-]);
+const MESSAGING_PACKAGES_WITH_SHORT_FILTER = new Set(messagingApps.chat);
 
 const APP_SPECIFIC_LOW_SIGNAL_PATTERNS: Record<string, RegExp[]> = {
   "com.microsoft.teams": TEAMS_LOW_SIGNAL_PATTERNS,

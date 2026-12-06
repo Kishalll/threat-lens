@@ -32,19 +32,3 @@ export interface ScanResult {
   suggestedActions: string[];
   explanation: string;
 }
-
-export interface WatermarkLog {
-  id: string;
-  originalFilename: string;
-  uuid: string;
-  timestamp: number;
-}
-
-export interface SafetyScoreSnapshot {
-  score: number;
-  breachScore: number;
-  messageScore: number;
-  imageScore: number;
-  suggestionScore: number;
-  computedAt: number;
-}

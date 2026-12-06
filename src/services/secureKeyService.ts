@@ -35,13 +35,6 @@ export async function setKey(key: string, value: string): Promise<void> {
 }
 
 export async function getKey(key: string): Promise<string | null> {
-  if (key === NIM_KEY_NAME) {
-    const envNim = process.env.EXPO_PUBLIC_NIM_API_KEY;
-    if (typeof envNim === "string" && envNim.trim().length > 0) {
-      return envNim.trim();
-    }
-  }
-
   try {
     return await SecureStore.getItemAsync(key);
   } catch (error) {
@@ -171,10 +164,4 @@ export async function getImageEndpointUrl(): Promise<string | null> {
   const base = await getTrustRegistryBaseUrl();
   if (!base) return null;
   return resolveWorkerUrl(base, "image");
-}
-
-// Ensure defaults for mock environment
-export async function initializeMockKeys() {
-  // Intentionally no mocked NIM key. Set EXPO_PUBLIC_NIM_API_KEY
-  // or store NIM_API_KEY securely via setKey.
 }

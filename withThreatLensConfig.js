@@ -9,6 +9,10 @@ function kotlinString(value) {
   return JSON.stringify(value).replace(/\$/g, '\\$');
 }
 
+function kotlinSetOf(values) {
+  return `setOf(${values.map(kotlinString).join(', ')})`;
+}
+
 // Same rules as src/services/classificationGuardrails.ts, run on the killed-app worker's verdicts.
 // Keep the two in sync. String.raw keeps the regex backslashes exactly as written.
 const KOTLIN_SCAN_GUARDRAILS = String.raw`
@@ -109,22 +113,9 @@ object ScanGuardrails {
 `;
 
 // Apps the Scanner settings can list. Android 11+ hides other apps unless they are
-// declared in <queries>. Keep in sync with ALLOWED_MESSAGING_PACKAGES in
-// src/utils/notificationFilters.ts.
-const SUPPORTED_MESSAGING_PACKAGES = [
-  'com.whatsapp', 'com.whatsapp.w4b', 'com.google.android.apps.messaging',
-  'com.google.android.apps.googlevoice', 'com.android.mms', 'com.samsung.android.messaging',
-  'com.sonyericsson.conversations', 'com.miui.smsextra', 'com.oneplus.mms',
-  'com.oplus.message', 'com.coloros.message', 'com.vivo.messaging',
-  'com.htc.sense.mms', 'com.huawei.message', 'org.telegram.messenger',
-  'org.telegram.plus', 'org.thoughtcrime.securesms', 'com.facebook.orca',
-  'com.instagram.android', 'com.discord', 'jp.naver.line.android',
-  'com.tencent.mm', 'com.viber.voip', 'com.kakao.talk',
-  'com.zing.zalo', 'com.skype.raider', 'com.microsoft.teams',
-  'com.bbm', 'com.google.android.gm', 'com.microsoft.office.outlook',
-  'com.yahoo.mobile.client.android.mail', 'ch.protonmail.android', 'com.samsung.android.email.provider',
-  'com.sonyericsson.email',
-];
+// declared in <queries>. One list for JS, the manifest and both Kotlin files.
+const messagingApps = require('./src/constants/messagingApps.json');
+const SUPPORTED_MESSAGING_PACKAGES = [...messagingApps.chat, ...messagingApps.email];
 
 function withThreatLensManifest(config) {
   return withAndroidManifest(config, async config => {
@@ -320,16 +311,7 @@ class NotificationService : NotificationListenerService() {
     private const val DEDUP_WINDOW_MS = 6 * 60 * 60 * 1000L
     private const val MAX_FINGERPRINTS = 300
     private val recentFingerprints = mutableMapOf<String, Long>()
-    private val STACKED_MESSAGING_PACKAGES = setOf(
-      "com.whatsapp", "com.whatsapp.w4b", "com.google.android.apps.messaging",
-      "com.google.android.apps.googlevoice", "com.android.mms", "com.samsung.android.messaging",
-      "com.sonyericsson.conversations", "com.miui.smsextra", "com.oneplus.mms",
-      "com.oplus.message", "com.coloros.message", "com.vivo.messaging", "com.htc.sense.mms",
-      "com.huawei.message", "org.telegram.messenger", "org.telegram.plus",
-      "org.thoughtcrime.securesms", "com.facebook.orca", "com.instagram.android",
-      "com.discord", "jp.naver.line.android", "com.tencent.mm", "com.viber.voip",
-      "com.kakao.talk", "com.zing.zalo", "com.skype.raider", "com.microsoft.teams", "com.bbm"
-    )
+    private val STACKED_MESSAGING_PACKAGES = ${kotlinSetOf(messagingApps.chat)}
   }
 
   override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -1066,29 +1048,8 @@ class NotificationWorker(context: Context, params: WorkerParameters) : Worker(co
       Regex("""(?i)wi[- ]?fi hotspot on"""), Regex("""(?i)not connected to any device"""),
       Regex("""(?i)tap to view more options"""), Regex("""(?i)^android system$""")
     )
-    private val MESSAGING_PACKAGES_WITH_SHORT_FILTER = setOf(
-      "com.whatsapp","com.whatsapp.w4b","com.google.android.apps.messaging",
-      "com.google.android.apps.googlevoice","com.android.mms","com.samsung.android.messaging",
-      "com.sonyericsson.conversations","com.miui.smsextra","com.oneplus.mms",
-      "com.oplus.message","com.coloros.message","com.vivo.messaging","com.htc.sense.mms",
-      "com.huawei.message","org.telegram.messenger","org.telegram.plus",
-      "org.thoughtcrime.securesms","com.facebook.orca","com.instagram.android",
-      "com.discord","jp.naver.line.android","com.tencent.mm","com.viber.voip",
-      "com.kakao.talk","com.zing.zalo","com.skype.raider","com.microsoft.teams","com.bbm"
-    )
-    private val ALLOWED_MESSAGING_PACKAGES = setOf(
-      "com.whatsapp","com.whatsapp.w4b","com.google.android.apps.messaging",
-      "com.google.android.apps.googlevoice","com.android.mms","com.samsung.android.messaging",
-      "com.sonyericsson.conversations","com.miui.smsextra","com.oneplus.mms",
-      "com.oplus.message","com.coloros.message","com.vivo.messaging","com.htc.sense.mms",
-      "com.huawei.message","org.telegram.messenger","org.telegram.plus",
-      "org.thoughtcrime.securesms","com.facebook.orca","com.instagram.android",
-      "com.discord","jp.naver.line.android","com.tencent.mm","com.viber.voip",
-      "com.kakao.talk","com.zing.zalo","com.skype.raider","com.microsoft.teams","com.bbm",
-      "com.google.android.gm","com.microsoft.office.outlook",
-      "com.yahoo.mobile.client.android.mail","ch.protonmail.android",
-      "com.samsung.android.email.provider","com.sonyericsson.email"
-    )
+    private val MESSAGING_PACKAGES_WITH_SHORT_FILTER = ${kotlinSetOf(messagingApps.chat)}
+    private val ALLOWED_MESSAGING_PACKAGES = ${kotlinSetOf(SUPPORTED_MESSAGING_PACKAGES)}
     // Short messages that mention any of these are scanned anyway; lures are often brief.
     private val THREAT_KW = Regex("""(?i)kyc|otp|cvv|\\bpin\\b|password|lottery|prize|winner|verify|suspend|block|arrest|urgent|click|tap here|https?:|www\\.|link|video|photo|claim|reward|account|bank|new number|refund|upi|gift|\\bwon\\b|job|invest|loan""")
     // Media notifications with no caption carry nothing to scan.
