@@ -30,6 +30,8 @@ Unless the user explicitly changes product behavior, refactors must preserve the
 - NIM execution uses `nvidia/nemotron-3.5-lightning-30b-a3b` as primary and `nvidia/nemotron-3.5-super-vl-120b-a12b` as fallback, with thinking turned off (`chat_template_kwargs.enable_thinking = false`).
 - Structured output is requested with `response_format` (`json_schema`). If a model rejects it with a 400, the same request is retried without it.
 - The killed-app worker (`NotificationWorker.kt`) is generated from `withThreatLensConfig.js`; change the template there, not only the file under `android/`.
+- The scanner prompt and its JSON schema live in one file, `src/constants/scannerPrompt.js`. `nimService.ts` imports it and `withThreatLensConfig.js` writes it into the killed-app worker, so both send the same prompt and schema. The worker follows the same request flow: schema first, the same model again without it on a 400, the next model on 404, 410, 429, 503 or a failed request.
+- The killed-app worker runs a Kotlin copy of the guardrails (`ScanGuardrails` in `withThreatLensConfig.js`) on the model's answer before deciding to alert. Keep it in sync with `classificationGuardrails.ts`.
 - Deprecated or unavailable models (HTTP 410 or 404) trigger automatic fallback to the next configured model.
 - The prompt treats an unknown or short-code sender as no threat by itself, and a "do not share" warning in an OTP or bank message as a sign the message is genuine.
 - The prompt (JS and the worker) asks for plain wording: a 1-2 sentence explanation, red flags of a few words, short actions, no jargon. The breach guidance prompt asks for the same.
@@ -75,7 +77,8 @@ Unless the user explicitly changes product behavior, refactors must preserve the
   - foreground auto-intercepted scans
   - background auto-intercepted scans
   - killed-state recovered scans
-- `SAFE` auto-intercepted scans must also be stored silently in history.
+- `SAFE` auto-intercepted scans from the foreground and background paths are stored silently in history. The killed-app worker does not save `SAFE` scans; it only queues `PROMO`, `SCAM` and `PHISHING` results.
+- `UNAVAILABLE` scans from the foreground and background paths are stored in history with no alert. The killed-app worker doesn't save a scan it couldn't classify.
 - History ordering must reflect scan execution order, newest first in the UI.
 - History must survive relaunch.
 - Duplicate scan records must be suppressed by stable scan id.

@@ -82,11 +82,12 @@ export default async function notificationTask(taskData: TaskData): Promise<void
       return;
     }
 
-    if (result.classification === "UNAVAILABLE") return;
-
     log("classified", `${result.classification} (${result.confidence}%) from ${packageName} [headless]`);
     await useScannerStore.getState().recordBackgroundScan(result);
     await persistPendingScan(result);
+
+    // "AI busy" is kept in history like the in-app path, but never alerts.
+    if (result.classification === "UNAVAILABLE") return;
 
     const encodedResult = btoa(unescape(encodeURIComponent(JSON.stringify(result))));
 

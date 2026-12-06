@@ -43,9 +43,6 @@ export const ALLOWED_MESSAGING_PACKAGES = new Set([
   "ch.protonmail.android",
   "com.samsung.android.email.provider",
   "com.sonyericsson.email",
-  "com.tencent.androidqqmail",
-  "com.my.mail",
-  "com.readdle.spark",
 ]);
 
 const IGNORED_PACKAGES = new Set([

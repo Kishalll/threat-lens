@@ -1,6 +1,112 @@
 const fs = require('fs');
 const path = require('path');
 const { withAndroidManifest, withMainApplication, withDangerousMod, withAppBuildGradle } = require('@expo/config-plugins');
+// The app's scanner prompt and schema, written into the killed-app worker so both ask the same thing.
+const { SCANNER_SYSTEM_PROMPT, SCANNER_JSON_SCHEMA } = require('./src/constants/scannerPrompt.js');
+
+// A JS string as a Kotlin string literal. JSON escaping matches Kotlin's; "$" would start a template.
+function kotlinString(value) {
+  return JSON.stringify(value).replace(/\$/g, '\\$');
+}
+
+// Same rules as src/services/classificationGuardrails.ts, run on the killed-app worker's verdicts.
+// Keep the two in sync. String.raw keeps the regex backslashes exactly as written.
+const KOTLIN_SCAN_GUARDRAILS = String.raw`
+object ScanGuardrails {
+  private fun r(pattern: String) = Regex(pattern, RegexOption.IGNORE_CASE)
+
+  // Banks add "never share your OTP" to almost every SMS; drop it before matching.
+  private val SAFETY_WARNING = r("""\b(?:never|do\s*not|don['’]?t|dont)\s+(?:share|disclose|tell|give)\b[^.!\n]*""")
+  private val SHORTENER_LINK = r("""(?:^|[\s/(])(?:bit\.ly|tinyurl\.com|t\.co|shorturl\.at|goo\.gl|is\.gd|cutt\.ly|rb\.gy|tiny\.cc)/""")
+  private val ANY_LINK = r("""https?://|\bwww\.|\b[\w-]+\.(?:com|in|co|net|org|xyz|top|info|link|site|online|io|me)\b""")
+  // Personal Indian mobile. Helplines start with 1 and UPI handles end in @, so both are skipped.
+  private val PERSONAL_MOBILE = Regex("""(?:^|\D)(?:\+?91[\s-]?)?[6-9]\d{9}(?![\d@])""")
+  private val URGENCY = r("""\b(?:immediately|urgent(?:ly)?|disconnect(?:ed|ion)?|blocked|arrest(?:ed)?|legal\s+action|police|cbi|customs)\b""")
+
+  private val GENUINE_THREAT_PATTERNS = listOf(
+    SHORTENER_LINK,
+    r("""\b(?:share|send|enter|provide|give|reply\s+with|confirm)\s+(?:your|ur|the)?\s*(?:otp|one[-\s]?time\s?password|pin|cvv|password|card\s+(?:no|number|details)|bank\s+details)\b"""),
+    r("""\bkyc\b|verify\s+(?:your\s+)?account|account\s+(?:has\s+been\s+|will\s+be\s+)?(?:suspended|blocked|deactivated)|reactivate"""),
+    r("""\blottery\b|\bprize\b|\bwinner\b|gift\s?card|lucky\s+draw|you\s+(?:have\s+)?won\b"""),
+    r("""digital\s+arrest|part[-\s]?time\s+job|work\s+from\s+home|earn\s+(?:rs\.?|₹|inr)?\s*[\d,]+\s*(?:daily|per\s+day|/day)|guaranteed\s+returns?|double\s+your\s+money|(?:sent|transferred)\s+(?:by\s+)?mistake""")
+  )
+  private val TRANSACTIONAL_ALERT_PATTERNS = listOf(
+    r("""(?:rs\.?|inr|₹)\s*[\d,]+(?:\.\d{1,2})?"""),
+    r("""(?:a/c|account|card)\s*(?:no\.?\s*)?(?:ending|[xX*]+)\s*\d{3,}"""),
+    r("""ending\s+\d{4}"""),
+    r("""\b(?:debited|credited|received|transferred|paid|successful)\b"""),
+    r("""\b(?:ref|reference|txn|neft|imps|rtgs|upi\s*ref)\b""")
+  )
+  private val DELIVERY_NOTIFICATION_PATTERNS = listOf(
+    r("""\b(?:delivered|dispatched|shipped|out for delivery|arriving|in transit)\b"""),
+    r("""\b(?:order|package|parcel|shipment)\b.*\b(?:id|no|number|#)\b"""),
+    r("""\bdelivery\s*otp\b"""),
+    r("""\b(?:amazon|flipkart|myntra|swiggy|zomato|delhivery|bluedart|ekart|ecom\s*express)\b""")
+  )
+  private val CREDENTIAL_REQUEST_PATTERNS = listOf(
+    r("""\b(?:share|send|enter|provide|give|reply\s+with)\s+(?:your|ur)\b"""),
+    r("""\b(?:verify|update|confirm|reactivate|complete)\s+(?:your|ur)?\s*(?:account|kyc|identity|details|pan|aadhaar)\b"""),
+    r("""\b(?:suspended|blocked|deactivated|frozen)\b.*\b(?:click|tap|visit)\b"""),
+    r("""\b(?:click|tap)\b.*\b(?:verify|reactivate|update|confirm|unblock)\b""")
+  )
+  private val CASUAL_SAFE_PATTERNS = listOf(
+    r("""^(hi|hii|hello|hey|yo)[!.\s]*$"""),
+    r("""^how are you[?.!\s]*$"""),
+    r("""^are you free[?.!\s]*$"""),
+    r("""^(come|let'?s)\s+(to\s+)?play[!.\s]*$"""),
+    r("""^let'?s\s+meet[!.\s]*$"""),
+    r("""^good\s+(morning|afternoon|evening|night)[!.\s]*$""")
+  )
+  // The model's SCAM/PHISHING verdict is kept without regex backing only at or above this.
+  private const val UNBACKED_VERDICT_MIN_CONFIDENCE = 80
+
+  private fun hasUrgentContact(text: String) =
+    URGENCY.containsMatchIn(text) && (PERSONAL_MOBILE.containsMatchIn(text) || ANY_LINK.containsMatchIn(text))
+
+  private fun countGenuineThreats(text: String): Int =
+    GENUINE_THREAT_PATTERNS.count { it.containsMatchIn(text) } + if (hasUrgentContact(text)) 1 else 0
+
+  private fun hasOverrideBlocker(text: String) =
+    CREDENTIAL_REQUEST_PATTERNS.any { it.containsMatchIn(text) } || SHORTENER_LINK.containsMatchIn(text) || hasUrgentContact(text)
+
+  private fun isLikelyCasual(text: String) =
+    text.isNotEmpty() && text.split(" ").count { it.isNotEmpty() } <= 7 && CASUAL_SAFE_PATTERNS.any { it.containsMatchIn(text) }
+
+  private fun matchesAtLeastTwo(patterns: List<Regex>, text: String) = patterns.count { it.containsMatchIn(text) } >= 2
+
+  private fun toSafe(result: NotificationWorker.NimResult, confidence: Int, explanation: String) =
+    result.copy(classification = "SAFE", confidence = confidence, redFlags = emptyList(), suggestedActions = emptyList(), explanation = explanation)
+
+  fun apply(text: String, result: NotificationWorker.NimResult): NotificationWorker.NimResult {
+    val normalized = text.replace(Regex("""\s+"""), " ").trim()
+    val cleaned = SAFETY_WARNING.replace(normalized, " ")
+    val threats = countGenuineThreats(cleaned)
+    val flagged = result.classification == "SCAM" || result.classification == "PHISHING"
+
+    // 1. Short casual messages with no threats are always safe
+    if (isLikelyCasual(normalized) && threats == 0 && result.classification != "SAFE") {
+      return toSafe(result, maxOf(75, result.confidence), "Looks like a normal chat.")
+    }
+    // 2. Bank/UPI transaction alerts and OTPs the model over-flagged
+    if (flagged && matchesAtLeastTwo(TRANSACTIONAL_ALERT_PATTERNS, cleaned) && !hasOverrideBlocker(cleaned)) {
+      return toSafe(result, maxOf(80, result.confidence), "Looks like a normal bank or payment alert.")
+    }
+    // 2b. Delivery and shipment updates the model over-flagged
+    if (flagged && matchesAtLeastTwo(DELIVERY_NOTIFICATION_PATTERNS, cleaned) && !hasOverrideBlocker(cleaned)) {
+      return toSafe(result, maxOf(80, result.confidence), "Looks like a normal delivery update.")
+    }
+    // 3. No threat signals at all: only trust a confident SCAM/PHISHING verdict
+    if (flagged && threats == 0 && result.confidence < UNBACKED_VERDICT_MIN_CONFIDENCE) {
+      return toSafe(result, 60, "Nothing suspicious found.")
+    }
+    // 4. SAFE and PROMO results never carry red flags or actions
+    if (result.classification == "SAFE" || result.classification == "PROMO") {
+      return result.copy(redFlags = emptyList(), suggestedActions = emptyList())
+    }
+    return result
+  }
+}
+`;
 
 // Apps the Scanner settings can list. Android 11+ hides other apps unless they are
 // declared in <queries>. Keep in sync with ALLOWED_MESSAGING_PACKAGES in
@@ -17,8 +123,7 @@ const SUPPORTED_MESSAGING_PACKAGES = [
   'com.zing.zalo', 'com.skype.raider', 'com.microsoft.teams',
   'com.bbm', 'com.google.android.gm', 'com.microsoft.office.outlook',
   'com.yahoo.mobile.client.android.mail', 'ch.protonmail.android', 'com.samsung.android.email.provider',
-  'com.sonyericsson.email', 'com.tencent.androidqqmail', 'com.my.mail',
-  'com.readdle.spark',
+  'com.sonyericsson.email',
 ];
 
 function withThreatLensManifest(config) {
@@ -988,16 +1093,9 @@ class NotificationWorker(context: Context, params: WorkerParameters) : Worker(co
     private val THREAT_KW = Regex("""(?i)kyc|otp|cvv|\\bpin\\b|password|lottery|prize|winner|verify|suspend|block|arrest|urgent|click|tap here|https?:|www\\.|link|video|photo|claim|reward|account|bank|new number|refund|upi|gift|\\bwon\\b|job|invest|loan""")
     // Media notifications with no caption carry nothing to scan.
     private val MEDIA_ONLY = Regex("""(?i)^\\W*(?:sent an? )?(?:sticker|photo|video|gif|audio|voice message|document|contact|location|live location)\\b[\\s\\d:().]*$""")
-    private val SYSTEM_PROMPT = """
-You are a cybersecurity expert for the Indian market. Classify messages as exactly one of SAFE, PROMO, SCAM, or PHISHING. Most messages are harmless.
-PHISHING: asks to share/enter OTP, PIN, CVV, password or card details, or links to verify/reactivate/update KYC.
-SCAM: impersonation with threats (police, electricity, courier), personal mobile numbers, fake prizes, jobs, investments, refund-by-mistake requests.
-PROMO: marketing, offers, sales, recharge plans, even from unknown senders.
-SAFE: everything else, incl. bank/UPI transaction alerts, OTPs sent to the user (a "do not share" warning means genuine), deliveries, bills, personal chat.
-RULES: An unknown or short-code sender is not a threat by itself. Financial keywords alone do NOT make a message suspicious. SAFE/PROMO: red_flags and suggested_actions=[]. confidence 0-100.
-STYLE: write for someone who isn't technical. explanation is 1-2 short sentences in everyday words. red_flags are a few words each ("Asks for your OTP"). suggested_actions are short commands ("Block this number"). No jargon, no dashes.
-Respond ONLY with valid JSON: {"classification":"SAFE|PROMO|SCAM|PHISHING","confidence":0-100,"explanation":"1-2 short sentences","red_flags":[],"suggested_actions":[]}
-    """.trimIndent()
+    // From src/constants/scannerPrompt.js, the same prompt and schema the app uses.
+    private val SYSTEM_PROMPT = ${kotlinString(SCANNER_SYSTEM_PROMPT)}
+    private val SCANNER_JSON_SCHEMA = ${kotlinString(JSON.stringify(SCANNER_JSON_SCHEMA))}
   }
 
   override fun doWork(): Result {
@@ -1204,34 +1302,52 @@ Respond ONLY with valid JSON: {"classification":"SAFE|PROMO|SCAM|PHISHING","conf
   data class NimResult(val classification: String, val confidence: Int,
     val explanation: String, val redFlags: List<String>, val suggestedActions: List<String>)
 
+  // Same flow as nimService.ts: schema first, the same model again without it on a 400,
+  // and the next model when one is busy, gone or unreachable. Guardrails run on the answer.
   private fun classifyWithNim(text: String, apiKey: String): NimResult? {
     for (model in NIM_MODELS) {
-      try {
-        val body = JSONObject().apply {
-          put("model", model); put("temperature", 0.1); put("max_tokens", 400)
-          put("chat_template_kwargs", JSONObject().put("enable_thinking", false))
-          put("messages", JSONArray().apply {
-            put(JSONObject().apply { put("role","system"); put("content", SYSTEM_PROMPT) })
-            put(JSONObject().apply { put("role","user"); put("content","Message to classify:\\n\$text") })
-          })
-        }
-        val conn = (URL(NIM_BASE_URL).openConnection() as HttpURLConnection).apply {
-          requestMethod = "POST"
-          setRequestProperty("Content-Type","application/json")
-          setRequestProperty("Authorization","Bearer \$apiKey")
-          connectTimeout = 15_000; readTimeout = 20_000; doOutput = true
-        }
-        OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
-        val code = conn.responseCode
-        if (code == 429 || code == 503) continue
-        if (code != 200) return null
-        val content = JSONObject(conn.inputStream.bufferedReader().readText())
-          .getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
-        return parseNimResponse(content)
-      } catch (_: Exception) { continue }
+      var withSchema = true
+      while (true) {
+        val (code, content) = postToNim(model, text, apiKey, withSchema) ?: break
+        if (code == 400 && withSchema) { withSchema = false; continue }
+        if (code == 429 || code == 503 || code == 404 || code == 410) break
+        if (code != 200 || content == null) return null
+        return parseNimResponse(content)?.let { ScanGuardrails.apply(text, it) }
+      }
     }
     return null
   }
+
+  // Response code and message content, or null when the request didn't go through.
+  private fun postToNim(model: String, text: String, apiKey: String, withSchema: Boolean): Pair<Int, String?>? = try {
+    val body = JSONObject().apply {
+      put("model", model); put("temperature", 0.1); put("top_p", 0.7); put("max_tokens", 400)
+      put("chat_template_kwargs", JSONObject().put("enable_thinking", false))
+      put("messages", JSONArray().apply {
+        put(JSONObject().apply { put("role","system"); put("content", SYSTEM_PROMPT) })
+        put(JSONObject().apply { put("role","user"); put("content","Message to classify:\\n\$text") })
+      })
+      if (withSchema) {
+        put("response_format", JSONObject()
+          .put("type", "json_schema")
+          .put("json_schema", JSONObject().put("name", "result").put("schema", JSONObject(SCANNER_JSON_SCHEMA))))
+      }
+    }
+    val conn = (URL(NIM_BASE_URL).openConnection() as HttpURLConnection).apply {
+      requestMethod = "POST"
+      setRequestProperty("Content-Type","application/json")
+      setRequestProperty("Authorization","Bearer \$apiKey")
+      connectTimeout = 15_000; readTimeout = 20_000; doOutput = true
+    }
+    OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+    val code = conn.responseCode
+    val content = if (code == 200) {
+      JSONObject(conn.inputStream.bufferedReader().readText())
+        .getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+    } else null
+    conn.disconnect()
+    Pair(code, content)
+  } catch (_: Exception) { null }
 
   private fun parseNimResponse(raw: String): NimResult? = try {
     val t = raw.trim()
@@ -1247,7 +1363,8 @@ Respond ONLY with valid JSON: {"classification":"SAFE|PROMO|SCAM|PHISHING","conf
     fun arr(k: String) = mutableListOf<String>().apply {
       val a = o.optJSONArray(k); if (a != null) for (i in 0 until a.length()) add(a.getString(i))
     }
-    NimResult(cls, o.optInt("confidence",75), o.optString("explanation",""),
+    // Like the app: a missing confidence counts as 0, kept within 0-100.
+    NimResult(cls, o.optInt("confidence", 0).coerceIn(0, 100), o.optString("explanation",""),
       if (cls=="SAFE"||cls=="PROMO") emptyList() else arr("red_flags"),
       if (cls=="SAFE"||cls=="PROMO") emptyList() else arr("suggested_actions"))
   } catch (_: Exception) { null }
@@ -1295,7 +1412,7 @@ Respond ONLY with valid JSON: {"classification":"SAFE|PROMO|SCAM|PHISHING","conf
     })
   }
 }
-`;
+${KOTLIN_SCAN_GUARDRAILS}`;
 }
 
 // Sends a protected photo's waiting payload to the image registry (src/services/imageUploadQueue.ts).
