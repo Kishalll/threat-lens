@@ -1,0 +1,47 @@
+# Publishes each successful EAS preview build as the latest GitHub release.
+# Started by the threatlens-release worker (workers/src/release.ts) when EAS reports a finished build.
+name: Preview release
+
+on:
+  repository_dispatch:
+    types: [preview-build]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_ID: ${{ github.event.client_payload.buildId }}
+          APK_URL: ${{ github.event.client_payload.apkUrl }}
+          COMMIT: ${{ github.event.client_payload.commit }}
+          DIRTY: ${{ github.event.client_payload.dirty }}
+          COMPLETED_AT: ${{ github.event.client_payload.completedAt }}
+        run: |
+          [[ "$BUILD_ID" =~ ^[0-9a-f-]{36}$ ]] || { echo "Bad build id"; exit 1; }
+          [[ "$APK_URL" == https://expo.dev/artifacts/* ]] || { echo "APK link isn't from expo.dev"; exit 1; }
+          [[ "$COMMIT" =~ ^[0-9a-f]*$ ]] || { echo "Bad commit hash"; exit 1; }
+
+          day=$(date -u -d "${COMPLETED_AT:-now}" +%Y-%m-%d)
+          tag="preview-$day-${BUILD_ID:0:8}"
+
+          # EAS can resend a webhook; one release per build is enough.
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$tag already published"
+            exit 0
+          fi
+
+          curl -fsSL -o threatlens.apk "$APK_URL"
+
+          notes="Preview build from commit ${COMMIT:0:7}, finished $day (UTC)."
+          if [[ "$DIRTY" == "true" ]]; then
+            notes+=$'\n\n'"Built with uncommitted changes, so it may not match that commit exactly."
+          fi
+          notes+=$'\n\n'"Download threatlens.apk and open it on your Android phone. Allow installs from unknown apps if asked."
+
+          gh release create "$tag" threatlens.apk -R "$GITHUB_REPOSITORY" \
+            --title "Preview $day" --notes "$notes" --latest

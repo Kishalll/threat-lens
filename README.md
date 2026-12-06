@@ -109,7 +109,7 @@ Every tab has a gear at the top right with its own settings.
 
 ### Option 1 - Direct APK (Android)
 
-Download the latest APK from [Releases](../../releases) and install it on your Android device.
+Download the [latest APK](https://github.com/Kishalll/threat-lens/releases/latest/download/threatlens.apk) (or pick one from [Releases](../../releases)) and install it on your Android device. A new release is published after every preview build.
 
 Enable **Install unknown apps** if prompted.
 

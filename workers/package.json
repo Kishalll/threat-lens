@@ -8,10 +8,12 @@
     "deploy:register": "npx wrangler@3 deploy src/register.ts --name threatlens-register",
     "deploy:verify": "npx wrangler@3 deploy src/verify.ts --name threatlens-verify",
     "deploy:image": "npx wrangler@3 deploy src/image.ts --name threatlens-image",
+    "deploy:release": "npx wrangler@3 deploy src/release.ts --name threatlens-release",
     "dev": "npx wrangler@3 dev",
     "tail:register": "npx wrangler@3 tail threatlens-register",
     "tail:verify": "npx wrangler@3 tail threatlens-verify",
-    "tail:image": "npx wrangler@3 tail threatlens-image"
+    "tail:image": "npx wrangler@3 tail threatlens-image",
+    "tail:release": "npx wrangler@3 tail threatlens-release"
   },
   "keywords": [
     "cloudflare",
